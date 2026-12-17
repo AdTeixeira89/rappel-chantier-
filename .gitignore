@@ -1,0 +1,9 @@
+node_modules
+dist
+dist-essai
+.env.local
+functions/node_modules
+functions/src/domain
+.firebase
+*.log
+dist-telephone

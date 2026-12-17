@@ -1,0 +1,83 @@
+rules_version = '2';
+// Chaque artisan ne voit et ne modifie que ses propres données, rangées sous /artisans/{son uid}.
+// Tout le reste est refusé par défaut, y compris en devinant un identifiant.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function proprietaire(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function texte(v, max) { return v is string && v.size() <= max; }
+    function dateOk(v) { return v is string && (v == "" || v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')); }
+
+    match /artisans/{uid} {
+      allow read, delete: if proprietaire(uid);
+      allow create, update: if proprietaire(uid)
+        && texte(request.resource.data.get('nom', ''), 120)
+        && texte(request.resource.data.get('metier', 'ramonage'), 40);
+
+      match /clients/{id} {
+        allow read, delete: if proprietaire(uid);
+        allow create, update: if proprietaire(uid)
+          && texte(request.resource.data.nom, 200) && request.resource.data.nom.size() > 0
+          && texte(request.resource.data.get('tel', ''), 40)
+          && texte(request.resource.data.get('email', ''), 200);
+      }
+
+      match /equipements/{id} {
+        allow read, delete: if proprietaire(uid);
+        allow create, update: if proprietaire(uid)
+          && request.resource.data.clientId is string
+          && dateOk(request.resource.data.get('prochaineEcheance', ''))
+          && dateOk(request.resource.data.get('derniereIntervention', ''));
+      }
+
+      match /interventions/{id} {
+        allow read, delete: if proprietaire(uid);
+        allow create, update: if proprietaire(uid)
+          && request.resource.data.clientId is string
+          && dateOk(request.resource.data.date)
+          && request.resource.data.etat in ['prevue', 'en_cours', 'faite', 'annulee']
+          && request.resource.data.get('facturation', 'a_facturer') in ['a_facturer', 'facture', 'paye']
+          && request.resource.data.get('montant', 0) is number;
+      }
+
+      // Photos et signatures compressées, stockées dans Firestore pour profiter de la file hors ligne.
+      match /medias/{id} {
+        allow read, delete: if proprietaire(uid);
+        allow create: if proprietaire(uid)
+          && request.resource.data.data is string
+          && request.resource.data.data.size() < 900000;
+        allow update: if false;
+      }
+
+      // Rappels : l'artisan note ses appels et SMS manuels. Les envois automatiques sont écrits par le serveur.
+      match /rappels/{id} {
+        allow read: if proprietaire(uid);
+        allow create: if proprietaire(uid) && request.resource.data.canal in ['appel', 'sms_manuel', 'report'];
+        allow update: if proprietaire(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reponse', 'etat', 'majLe'])
+          && request.resource.data.etat in ['envoye', 'repondu', 'annule', 'clos', 'note'];
+        allow delete: if proprietaire(uid);
+      }
+
+      // Journal des envois e-mail et SMS : écrit uniquement par le serveur, preuve qu'un rappel est parti.
+      match /envois/{id} {
+        allow read, delete: if proprietaire(uid);
+        allow create, update: if false;
+      }
+
+      // Journal d'actions : ajout seulement, jamais modifié. Supprimé avec le compte.
+      match /journal/{id} {
+        allow read, delete: if proprietaire(uid);
+        allow create: if proprietaire(uid) && texte(request.resource.data.action, 80);
+        allow update: if false;
+      }
+    }
+
+    // Jetons de confirmation des rappels : uniquement côté serveur.
+    match /confirmations/{token} {
+      allow read, write: if false;
+    }
+  }
+}
